@@ -1186,14 +1186,28 @@ impl Config {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn get_username_as_id() -> Option<String> {
         #[cfg(target_os = "windows")]
-        let username = Self::get_windows_active_username()
-            .or_else(|| whoami::fallible::username().ok());
+        let username = Self::get_windows_active_username().or_else(|| {
+            let name = whoami::username();
+            if name.trim().is_empty() {
+                None
+            } else {
+                Some(name)
+            }
+        });
         #[cfg(not(target_os = "windows"))]
-        let username = whoami::fallible::username().ok();
+        let username = {
+            let name = whoami::username();
+            if name.trim().is_empty() {
+                None
+            } else {
+                Some(name)
+            }
+        };
         let Some(name) = username else {
             log::warn!("Failed to get username, fallback to auto id");
             return None;
         };
+        let name = name.trim().trim_end_matches('\0').trim();
         let lower = name.trim().to_ascii_lowercase();
         if matches!(
             lower.as_str(),

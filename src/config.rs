@@ -1184,7 +1184,119 @@ impl Config {
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn get_username_as_id() -> Option<String> {
+        #[cfg(target_os = "windows")]
+        let username = Self::get_windows_active_username()
+            .or_else(|| whoami::fallible::username().ok());
+        #[cfg(not(target_os = "windows"))]
+        let username = whoami::fallible::username().ok();
+        let Some(name) = username else {
+            log::warn!("Failed to get username, fallback to auto id");
+            return None;
+        };
+        let lower = name.trim().to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "" | "system"
+                | "local service"
+                | "network service"
+                | "localservice$"
+                | "system$"
+                | "networkservice$"
+        ) {
+            log::warn!(
+                "Current username \"{}\" is a service account, fallback to auto id",
+                name
+            );
+            return None;
+        }
+        let mut id: String = name
+            .trim()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        id.truncate(16);
+        if crate::is_valid_custom_id(&id) {
+            Some(id)
+        } else {
+            log::warn!(
+                "Username \"{}\" is not a valid custom id, fallback to auto id",
+                name
+            );
+            None
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn get_windows_active_username() -> Option<String> {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn WTSGetActiveConsoleSessionId() -> u32;
+        }
+        #[link(name = "wtsapi32")]
+        extern "system" {
+            fn WTSQuerySessionInformationW(
+                server: *mut std::ffi::c_void,
+                session_id: u32,
+                info_class: i32,
+                buffer: *mut *mut u16,
+                bytes_returned: *mut u32,
+            ) -> i32;
+            fn WTSFreeMemory(memory: *mut std::ffi::c_void);
+        }
+        const WTS_USER_NAME: i32 = 5;
+        let session_id = unsafe { WTSGetActiveConsoleSessionId() };
+        if session_id == u32::MAX {
+            return None;
+        }
+        let mut buffer: *mut u16 = std::ptr::null_mut();
+        let mut bytes_returned: u32 = 0;
+        let ok = unsafe {
+            WTSQuerySessionInformationW(
+                std::ptr::null_mut(),
+                session_id,
+                WTS_USER_NAME,
+                &mut buffer,
+                &mut bytes_returned,
+            )
+        };
+        if ok == 0 || buffer.is_null() {
+            return None;
+        }
+        let name = if bytes_returned >= 2 {
+            let mut len = (bytes_returned as usize) / 2;
+            let slice = unsafe { std::slice::from_raw_parts(buffer, len) };
+            while len > 0 && slice[len - 1] == 0 {
+                len -= 1;
+            }
+            OsString::from_wide(&slice[..len])
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            String::new()
+        };
+        unsafe { WTSFreeMemory(buffer as *mut std::ffi::c_void) };
+        if name.is_empty() {
+            None
+        } else {
+            Some(name)
+        }
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn gen_id() -> Option<String> {
+        if let Some(id) = Self::get_username_as_id() {
+            return Some(id);
+        }
         let hostname_as_id = BUILTIN_SETTINGS
             .read()
             .unwrap()
